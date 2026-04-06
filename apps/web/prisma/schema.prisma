@@ -1,0 +1,837 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BranchCode {
+  LOCAL_A
+  LOCAL_B
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum NoticeStatus {
+  PENDING
+  IN_PROGRESS
+  RESOLVED
+  ARCHIVED
+}
+
+enum PayrollPaymentMethod {
+  CASH
+  TRANSFER
+  MIXED
+  OTHER
+}
+
+enum PayrollPaymentStatus {
+  PENDING
+  PAID
+  PARTIAL
+}
+
+enum EmployeeAdjustmentType {
+  DEBT
+  CONSUMPTION
+  DISCOUNT
+  ADVANCE
+  CORPORATE_CARD
+  OTHER
+}
+
+enum EmployeeAdjustmentStatus {
+  APPLY_TO_SALARY
+  ALREADY_PAID
+  PENDING
+  FORGIVEN
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  OVERDUE
+}
+
+enum CardType {
+  PRIMARY
+  EXTENSION
+}
+
+enum AccountType {
+  CHECKING
+  SAVINGS
+  WALLET
+  OTHER
+}
+
+enum CurrencyCode {
+  ARS
+  USD
+  OTHER
+}
+
+enum BudgetRequestStatus {
+  PENDING
+  QUOTING
+  ANSWERED
+  SENT_TO_CLIENT
+  CLOSED
+  CANCELED
+}
+
+enum PurchaseItemStatus {
+  CONFIRMED
+  PARTIALLY_CONFIRMED
+  WILL_NOT_BE_DONE
+  PENDING
+}
+
+enum InvoiceRequestStatus {
+  PENDING
+  IN_PROGRESS
+  ISSUED
+  REJECTED
+  CANCELED
+}
+
+enum ShippingStatus {
+  PENDING
+  COORDINATING
+  CONFIRMED
+  DISPATCHED
+  CANCELED
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum AttachmentOwnerType {
+  NOTICE
+  NOTICE_COMMENT
+  BUDGET_REQUEST
+  BUDGET_RESPONSE
+  RECURRENT_PAYMENT
+  CHAT_MESSAGE
+  GENERIC
+}
+
+enum NotificationType {
+  BUDGET_REQUEST_NEW
+  BUDGET_RESPONSE_NEW
+  PURCHASE_REQUEST_PENDING
+  INVOICE_REQUEST_PENDING
+  SHIPPING_PENDING
+  NOTICE_ASSIGNED
+  RECURRENT_PAYMENT_PENDING
+  SYSTEM
+}
+
+model Branch {
+  id          String   @id @default(cuid())
+  code        BranchCode @unique
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users             UserBranch[]
+  employees         Employee[]
+  notices           Notice[]
+  recurrentPayments RecurrentPayment[]
+  bankAccounts      BankAccount[]
+  billingRecords    BillingRecord[]
+  quickPurchases    QuickPurchase[]
+  budgetRequests    BudgetRequest[]
+  purchaseRequests  PurchaseRequest[]
+  invoiceRequests   InvoiceRequest[]
+  shippingRequests  ShippingRequest[]
+  auditLogs         AuditLog[]
+  notifications     Notification[]
+}
+
+model User {
+  id              String   @id @default(cuid())
+  firstName       String
+  lastName        String
+  email           String   @unique
+  username        String?  @unique
+  passwordHash    String
+  status          UserStatus @default(ACTIVE)
+  profilePhotoUrl String?
+  lastLoginAt     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  branches             UserBranch[]
+  customPermissions    UserPermission[]
+  createdNotices       Notice[]              @relation("NoticeCreator")
+  assignedNotices      Notice[]              @relation("NoticeAssignee")
+  noticeComments       NoticeComment[]
+  employeeRecords      Employee[]            @relation("EmployeeCreatedBy")
+  payrollRecords       EmployeePayroll[]      @relation("PayrollCreatedBy")
+  payrollInstallments  PayrollInstallment[]   @relation("PayrollInstallmentCreatedBy")
+  employeeAdjustments  EmployeeAdjustment[]   @relation("AdjustmentCreatedBy")
+  recurrentPaymentRuns RecurrentPaymentRun[]  @relation("RecurrentCreatedBy")
+  cardSummaries        CardMonthlySummary[]   @relation("CardSummaryCreatedBy")
+  holdings             MonthlyHolding[]       @relation("HoldingCreatedBy")
+  billings             BillingRecord[]        @relation("BillingCreatedBy")
+  quickPurchases       QuickPurchase[]        @relation("QuickPurchaseCreatedBy")
+  budgetRequests       BudgetRequest[]        @relation("BudgetRequestCreatedBy")
+  budgetRequestsSent   BudgetRequest[]        @relation("BudgetSentBy")
+  budgetResponses      BudgetResponse[]
+  purchaseRequests     PurchaseRequest[]
+  invoiceRequests      InvoiceRequest[]
+  conversations        ConversationParticipant[]
+  conversationsCreated Conversation[]         @relation("ConversationCreatedBy")
+  messages             Message[]
+  messageReads         ReadReceipt[]
+  shippingRequests     ShippingRequest[]
+  shippingConfirmations ShippingConfirmation[]
+  uploadedAttachments  Attachment[]           @relation("AttachmentUploadedBy")
+  notifications        Notification[]
+  auditLogs            AuditLog[]
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String?
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       User[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  module      String
+  action      String
+  key         String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  roles RolePermission[]
+  users UserPermission[]
+
+  @@unique([module, action])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserPermission {
+  userId       String
+  permissionId String
+  allowed      Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionId])
+}
+
+model UserBranch {
+  userId     String
+  branchId   String
+  isPrimary  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([userId, branchId])
+}
+
+model Notice {
+  id          String       @id @default(cuid())
+  branchId    String
+  title       String
+  description String
+  orderNumber String?
+  clientPhone String?
+  whatsappLinkGenerated String?
+  type        String
+  priority    Priority
+  status      NoticeStatus @default(PENDING)
+  creatorId   String
+  assigneeId  String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  deletedAt   DateTime?
+
+  branch   Branch @relation(fields: [branchId], references: [id])
+  creator  User   @relation("NoticeCreator", fields: [creatorId], references: [id])
+  assignee User?  @relation("NoticeAssignee", fields: [assigneeId], references: [id])
+
+  comments    NoticeComment[]
+  attachments Attachment[]
+}
+
+model NoticeComment {
+  id        String   @id @default(cuid())
+  noticeId  String
+  authorId  String
+  message   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  notice      Notice       @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  author      User         @relation(fields: [authorId], references: [id])
+  attachments Attachment[]
+}
+
+model Employee {
+  id            String   @id @default(cuid())
+  firstName     String
+  lastName      String
+  dni           String?
+  roleTitle     String
+  branchId      String
+  isActive      Boolean  @default(true)
+  observations  String?
+  hireDate      DateTime
+  endDate       DateTime?
+  createdById   String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deletedAt     DateTime?
+
+  branch       Branch             @relation(fields: [branchId], references: [id])
+  createdBy    User               @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
+  payrolls     EmployeePayroll[]
+  adjustments  EmployeeAdjustment[]
+}
+
+model EmployeePayroll {
+  id                       String               @id @default(cuid())
+  employeeId               String
+  period                   String
+  baseSalaryPreviousMonth  Decimal              @db.Decimal(12, 2)
+  increasePercentage       Decimal?             @db.Decimal(6, 2)
+  calculatedNewSalary      Decimal              @db.Decimal(12, 2)
+  manualFinalSalary        Decimal?             @db.Decimal(12, 2)
+  finalSalaryToPay         Decimal              @db.Decimal(12, 2)
+  manualAdjustments        Decimal              @default(0) @db.Decimal(12, 2)
+  observations             String?
+  paymentMethod            PayrollPaymentMethod
+  paymentDate              DateTime?
+  paymentStatus            PayrollPaymentStatus @default(PENDING)
+  createdById              String
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("PayrollCreatedBy", fields: [createdById], references: [id])
+  installments PayrollInstallment[]
+
+  @@unique([employeeId, period])
+  @@index([period])
+}
+
+/** Pago parcial de una liquidación (puede haber varios hasta cubrir el neto). */
+model PayrollInstallment {
+  id          String                 @id @default(cuid())
+  payrollId   String
+  amount      Decimal                @db.Decimal(12, 2)
+  paidAt      DateTime               @default(now())
+  method      PayrollPaymentMethod?
+  note        String?
+  createdById String
+  createdAt   DateTime               @default(now())
+
+  payroll   EmployeePayroll @relation(fields: [payrollId], references: [id], onDelete: Cascade)
+  createdBy User            @relation("PayrollInstallmentCreatedBy", fields: [createdById], references: [id])
+
+  @@index([payrollId])
+}
+
+model EmployeeAdjustment {
+  id                  String                   @id @default(cuid())
+  employeeId          String
+  period              String
+  type                EmployeeAdjustmentType
+  description         String
+  amount              Decimal                  @db.Decimal(12, 2)
+  associatedPayMethod String?
+  status              EmployeeAdjustmentStatus @default(PENDING)
+  date                DateTime
+  observations        String?
+  createdById         String
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("AdjustmentCreatedBy", fields: [createdById], references: [id])
+
+  @@index([employeeId, period])
+}
+
+model RecurrentPayment {
+  id             String   @id @default(cuid())
+  providerName   String
+  category       String
+  description    String?
+  productService String?
+  frequency      String   @default("monthly")
+  dueDayFrom     Int?     // Día inicial recomendado de pago en el mes (1..31)
+  dueDayTo       Int?     // Día final recomendado de pago en el mes (1..31)
+  isActive       Boolean  @default(true)
+  branchId       String?
+  observations   String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  deletedAt      DateTime?
+
+  branch Branch? @relation(fields: [branchId], references: [id])
+  runs   RecurrentPaymentRun[]
+}
+
+model RecurrentPaymentRun {
+  id                      String        @id @default(cuid())
+  recurrentPaymentId      String
+  period                  String
+  provider                String
+  productService          String?
+  amountPreviousMonth     Decimal?      @db.Decimal(12, 2)
+  amountCurrent           Decimal       @db.Decimal(12, 2)
+  paymentMethod           String?
+  paymentDate             DateTime?
+  status                  PaymentStatus @default(PENDING)
+  observations            String?
+  attachmentId            String?       @unique
+  createdById             String
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  recurrentPayment RecurrentPayment @relation(fields: [recurrentPaymentId], references: [id], onDelete: Cascade)
+  createdBy        User             @relation("RecurrentCreatedBy", fields: [createdById], references: [id])
+  attachment       Attachment?      @relation("RecurrentRunAttachment", fields: [attachmentId], references: [id])
+
+  @@unique([recurrentPaymentId, period])
+}
+
+model RecurrentCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Card {
+  id           String   @id @default(cuid())
+  bank         String
+  name         String
+  type         CardType
+  mainHolder   String
+  identifier   String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  monthlySummaries CardMonthlySummary[]
+
+  @@index([bank])
+}
+
+model CardMonthlySummary {
+  id             String   @id @default(cuid())
+  cardId         String
+  period         String
+  spendingArs    Decimal  @db.Decimal(12, 2)
+  spendingUsd    Decimal  @db.Decimal(12, 2)
+  manualIva      Decimal  @db.Decimal(12, 2)
+  totalArs       Decimal  @db.Decimal(12, 2)
+  totalUsd       Decimal  @db.Decimal(12, 2)
+  dueDate        DateTime?
+  paymentDate    DateTime?
+  paymentMethod  String?
+  observations   String?
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  card      Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  createdBy User @relation("CardSummaryCreatedBy", fields: [createdById], references: [id])
+
+  @@unique([cardId, period])
+  @@index([period])
+}
+
+model BankAccount {
+  id            String       @id @default(cuid())
+  entity        String
+  displayName   String
+  accountNumber String?
+  cvu           String?
+  alias         String?
+  accountType   AccountType
+  currency      CurrencyCode
+  branchId      String?
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deletedAt     DateTime?
+
+  branch   Branch? @relation(fields: [branchId], references: [id])
+  holdings MonthlyHolding[]
+}
+
+model MonthlyHolding {
+  id          String   @id @default(cuid())
+  accountId   String
+  period      String
+  closingBalance Decimal @db.Decimal(14, 2)
+  observations String?
+  loadedAt    DateTime @default(now())
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  account   BankAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  createdBy User        @relation("HoldingCreatedBy", fields: [createdById], references: [id])
+
+  @@unique([accountId, period])
+}
+
+model BillingRecord {
+  id            String   @id @default(cuid())
+  period        String
+  totalBilled   Decimal  @db.Decimal(14, 2)
+  iva105        Decimal  @db.Decimal(14, 2)
+  iva21         Decimal  @db.Decimal(14, 2)
+  observations  String?
+  branchId      String?
+  createdById   String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  branch    Branch? @relation(fields: [branchId], references: [id])
+  createdBy User    @relation("BillingCreatedBy", fields: [createdById], references: [id])
+
+  @@index([period])
+}
+
+model QuickPurchase {
+  id                        String   @id @default(cuid())
+  provider                  String
+  amount                    Decimal  @db.Decimal(12, 2)
+  paid                      Boolean  @default(false)
+  loadedInManagementSystem  Boolean  @default(false)
+  date                      DateTime
+  branchId                  String
+  observations              String?
+  creatorId                 String
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  branch  Branch @relation(fields: [branchId], references: [id])
+  creator User   @relation("QuickPurchaseCreatedBy", fields: [creatorId], references: [id])
+}
+
+model BudgetRequest {
+  id                  String              @id @default(cuid())
+  branchId            String
+  requesterId         String
+  subject             String
+  description         String?
+  clientPhone         String
+  clientName          String?
+  status              BudgetRequestStatus @default(PENDING)
+  priority            Priority            @default(MEDIUM)
+  sentToClient        Boolean             @default(false)
+  sentToClientAt      DateTime?
+  sentToClientById    String?
+  whatsappLinkGenerated String?
+  requestedAt         DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  deletedAt           DateTime?
+
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  requester      User           @relation("BudgetRequestCreatedBy", fields: [requesterId], references: [id])
+  sentToClientBy User?          @relation("BudgetSentBy", fields: [sentToClientById], references: [id])
+  responses      BudgetResponse[]
+  attachments    Attachment[]
+}
+
+model BudgetResponse {
+  id             String   @id @default(cuid())
+  requestId      String
+  responderId    String
+  messageText    String?
+  observation    String?
+  respondedAt    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  request     BudgetRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  responder   User          @relation(fields: [responderId], references: [id])
+  attachments Attachment[]
+}
+
+model PurchaseRequest {
+  id             String   @id @default(cuid())
+  branchId       String
+  requesterId    String
+  observations   String?
+  requestedAt    DateTime @default(now())
+  generalStatus  String?
+  priority       Priority @default(MEDIUM)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  deletedAt      DateTime?
+
+  branch    Branch @relation(fields: [branchId], references: [id])
+  requester User   @relation(fields: [requesterId], references: [id])
+  items     PurchaseRequestItem[]
+}
+
+model PurchaseRequestItem {
+  id                String             @id @default(cuid())
+  purchaseRequestId String
+  product           String
+  quantity          Int
+  idealPrice        Decimal            @db.Decimal(12, 2)
+  lineStatus        PurchaseItemStatus @default(PENDING)
+  lineObservations  String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  purchaseRequest PurchaseRequest @relation(fields: [purchaseRequestId], references: [id], onDelete: Cascade)
+
+  @@index([lineStatus])
+}
+
+model InvoiceRequest {
+  id               String               @id @default(cuid())
+  branchId         String
+  requesterId      String
+  orderNumber      String
+  invoiceType      String
+  clientDocument   String
+  address          String
+  paymentMethod    String
+  status           InvoiceRequestStatus @default(PENDING)
+  observations     String?
+  requestedAt      DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  deletedAt        DateTime?
+
+  branch    Branch @relation(fields: [branchId], references: [id])
+  requester User   @relation(fields: [requesterId], references: [id])
+  items     InvoiceRequestItem[]
+}
+
+model InvoiceRequestItem {
+  id               String   @id @default(cuid())
+  invoiceRequestId String
+  product          String
+  quantity         Int
+  unitPrice        Decimal  @db.Decimal(12, 2)
+  subtotal         Decimal  @db.Decimal(12, 2)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  invoiceRequest InvoiceRequest @relation(fields: [invoiceRequestId], references: [id], onDelete: Cascade)
+}
+
+model Conversation {
+  id          String           @id @default(cuid())
+  type        ConversationType
+  title       String?
+  createdById String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  createdBy    User                      @relation("ConversationCreatedBy", fields: [createdById], references: [id])
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  conversationId String
+  userId         String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  text           String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id])
+  attachments  Attachment[]
+  readReceipts ReadReceipt[]
+}
+
+model ReadReceipt {
+  messageId String
+  userId    String
+  readAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+}
+
+model ShippingRequest {
+  id                   String         @id @default(cuid())
+  branchId             String
+  requesterId          String
+  orderNumber          String
+  address              String
+  postalCode           String
+  clientPhone          String?
+  whatsappLinkGenerated String?
+  status               ShippingStatus @default(PENDING)
+  generalObservations  String?
+  requestedAt          DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  deletedAt            DateTime?
+
+  branch       Branch @relation(fields: [branchId], references: [id])
+  requester    User   @relation(fields: [requesterId], references: [id])
+  items        ShippingRequestItem[]
+  confirmations ShippingConfirmation[]
+}
+
+model ShippingRequestItem {
+  id                String   @id @default(cuid())
+  shippingRequestId String
+  product           String
+  quantity          Int?
+  suggestedPrice    Decimal? @db.Decimal(12, 2)
+  lineStatus        String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  shippingRequest ShippingRequest @relation(fields: [shippingRequestId], references: [id], onDelete: Cascade)
+}
+
+model ShippingConfirmation {
+  id                String   @id @default(cuid())
+  shippingRequestId String
+  done              Boolean  @default(false)
+  observations      String?
+  confirmedById     String
+  confirmedAt       DateTime @default(now())
+
+  shippingRequest ShippingRequest @relation(fields: [shippingRequestId], references: [id], onDelete: Cascade)
+  confirmedBy     User            @relation(fields: [confirmedById], references: [id])
+}
+
+model Attachment {
+  id             String              @id @default(cuid())
+  ownerType      AttachmentOwnerType
+  ownerId        String
+  fileName       String
+  fileOriginalName String
+  mimeType       String
+  sizeInBytes    Int
+  storageDisk    String
+  storagePath    String
+  publicUrl      String?
+  uploadedById   String
+  createdAt      DateTime            @default(now())
+
+  uploadedBy User @relation("AttachmentUploadedBy", fields: [uploadedById], references: [id])
+
+  noticeId         String?
+  noticeCommentId  String?
+  budgetRequestId  String?
+  budgetResponseId String?
+  recurrentRunId   String?
+  messageId        String?
+
+  notice         Notice?            @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  noticeComment  NoticeComment?     @relation(fields: [noticeCommentId], references: [id], onDelete: Cascade)
+  budgetRequest  BudgetRequest?     @relation(fields: [budgetRequestId], references: [id], onDelete: Cascade)
+  budgetResponse BudgetResponse?    @relation(fields: [budgetResponseId], references: [id], onDelete: Cascade)
+  recurrentRun   RecurrentPaymentRun? @relation("RecurrentRunAttachment")
+  message        Message?           @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String
+  branchId    String?
+  title       String
+  body        String
+  type        NotificationType @default(SYSTEM)
+  relatedPath String?
+  isRead      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  readAt      DateTime?
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id])
+
+  @@index([userId, isRead])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  userId        String?
+  branchId      String?
+  module        String
+  action        String
+  entity        String
+  entityId      String?
+  metadata      Json?
+  previousData  Json?
+  nextData      Json?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  user   User?   @relation(fields: [userId], references: [id])
+  branch Branch? @relation(fields: [branchId], references: [id])
+
+  @@index([module, action])
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
