@@ -23,6 +23,8 @@ export type RecurrentPaymentSerial = {
   runs: {
     id: string;
     period: string;
+    amountPreviousMonth: string | null;
+    amountDue: string | null;
     amountCurrent: string;
     status: string;
     paymentDate: string | null;
@@ -56,8 +58,39 @@ function monthLabel(period: string) {
   return format(parseISO(`${period}-01`), "MMM yyyy", { locale: es });
 }
 
+function effectiveDueForRun(run: RecurrentPaymentSerial["runs"][number] | null): number {
+  if (!run) return 0;
+  const explicit = run.amountDue != null ? Number(run.amountDue) : NaN;
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const fromPrev = run.amountPreviousMonth != null ? Number(run.amountPreviousMonth) : NaN;
+  if (Number.isFinite(fromPrev) && fromPrev > 0) return fromPrev;
+  return 0;
+}
+
+function paidForRun(run: RecurrentPaymentSerial["runs"][number] | null): number {
+  if (!run) return 0;
+  const p = Number(run.amountCurrent);
+  return Number.isFinite(p) ? p : 0;
+}
+
+function isRowFullyPaid(row: ProviderRow): boolean {
+  const run = row.currentRun;
+  if (!run) return false;
+  const due = effectiveDueForRun(run);
+  if (due > 0) return paidForRun(run) >= due;
+  return run.status === "PAID";
+}
+
+function remainingForRow(row: ProviderRow): number | null {
+  const run = row.currentRun;
+  if (!run) return null;
+  const due = effectiveDueForRun(run);
+  if (due <= 0) return null;
+  return Math.max(0, due - paidForRun(run));
+}
+
 function statusFromWindow(row: ProviderRow, period: string): "PAGADO" | "PENDIENTE" | "VENCIDO" {
-  if (row.currentRun?.status === "PAID") return "PAGADO";
+  if (isRowFullyPaid(row)) return "PAGADO";
   const now = new Date();
   const currentPeriod = format(now, "yyyy-MM");
   if (period < currentPeriod) return "VENCIDO";
@@ -112,7 +145,15 @@ export function RecurrentPaymentsPanel({ payments, categories, period, canEdit }
   const totalPending = useMemo(
     () =>
       pendingRows.reduce((acc, r) => {
-        const amount = r.currentRun ? Number(r.currentRun.amountCurrent) : Number(r.latestPaid?.amountCurrent ?? 0);
+        const run = r.currentRun;
+        if (run) {
+          const due = effectiveDueForRun(run);
+          const paid = paidForRun(run);
+          if (due > 0) return acc + Math.max(0, due - paid);
+          if (run.status !== "PAID") return acc + paid;
+          return acc;
+        }
+        const amount = Number(r.latestPaid?.amountCurrent ?? 0);
         return acc + (Number.isFinite(amount) ? amount : 0);
       }, 0),
     [pendingRows],
@@ -196,13 +237,14 @@ function PaymentList({
   }
   return (
     <div className="overflow-x-auto rounded-lg border border-zinc-800">
-      <table className="w-full min-w-[980px] text-sm">
+      <table className="w-full min-w-[1100px] text-sm">
         <thead className="bg-zinc-900 text-zinc-300">
           <tr>
             <th className="p-2 text-left">PROVEEDOR</th>
             <th className="p-2 text-left">VENTANA</th>
             <th className="p-2 text-left">ULTIMO PAGO</th>
             <th className="p-2 text-left">ULTIMA FECHA DE PAGO</th>
+            <th className="p-2 text-left">FALTA PAGAR</th>
             <th className="p-2 text-left">ESTADO</th>
             <th className="p-2 text-left">ACCIÓN</th>
           </tr>
@@ -242,10 +284,16 @@ function PaymentRow({
   const latestDate = row.latestPaid?.paymentDate
     ? new Date(row.latestPaid.paymentDate).toLocaleDateString("es-AR")
     : "—";
-  const defaultAmount = row.currentRun ? Number(row.currentRun.amountCurrent) : latestAmount || "";
+  const defaultAmountPaid = row.currentRun ? Number(row.currentRun.amountCurrent) : latestAmount || "";
+  const defaultAmountDue =
+    row.currentRun?.amountDue ??
+    row.currentRun?.amountPreviousMonth ??
+    (row.latestPaid ? String(row.latestPaid.amountCurrent) : "");
   const defaultDate = row.currentRun?.paymentDate
     ? format(parseISO(row.currentRun.paymentDate), "yyyy-MM-dd")
     : format(new Date(), "yyyy-MM-dd");
+  const remaining = remainingForRow(row);
+  const dueLabel = effectiveDueForRun(row.currentRun);
 
   return (
     <>
@@ -258,6 +306,15 @@ function PaymentRow({
         </td>
         <td className="p-2 text-zinc-200">{latestAmount > 0 ? formatARS(latestAmount) : "—"}</td>
         <td className="p-2 text-zinc-300">{latestDate}</td>
+        <td className="p-2 text-zinc-200">
+          {remaining != null ? (
+            <span className={remaining > 0 ? "font-medium text-amber-200" : "text-zinc-400"}>
+              {formatARS(remaining)}
+            </span>
+          ) : (
+            <span className="text-zinc-500">—</span>
+          )}
+        </td>
         <td className="p-2">
           <span className={`inline-flex rounded-full border px-2 py-1 text-xs ${statusBadge(status)}`}>
             {status}
@@ -276,22 +333,34 @@ function PaymentRow({
       </tr>
       {showForm && (
         <tr className="border-t border-zinc-800 bg-zinc-900/40">
-          <td colSpan={6} className="p-3">
-            <form action={action} className="grid gap-2 md:grid-cols-5">
+          <td colSpan={7} className="p-3">
+            <form action={action} className="grid gap-2 md:grid-cols-6">
               <input type="hidden" name="recurrentPaymentId" value={row.recurrentPaymentId} />
               <input type="hidden" name="period" value={period} />
               <input type="hidden" name="status" value="PAID" />
-              <label className="space-y-1">
-                <span className="text-xs text-zinc-500">Monto pagado</span>
+              <label className="space-y-1 md:col-span-2">
+                <span className="text-xs text-zinc-500">
+                  Total del período (referencia; si no cargás, se usa el monto del mes anterior)
+                </span>
+                <input
+                  name="amountDue"
+                  defaultValue={defaultAmountDue}
+                  inputMode="decimal"
+                  placeholder={dueLabel > 0 ? String(dueLabel) : "Ej. factura del mes"}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2"
+                />
+              </label>
+              <label className="space-y-1 md:col-span-2">
+                <span className="text-xs text-zinc-500">Monto pagado (acumulado en el período)</span>
                 <input
                   name="amountCurrent"
-                  defaultValue={defaultAmount as string | number}
+                  defaultValue={defaultAmountPaid as string | number}
                   required
                   inputMode="decimal"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2"
                 />
               </label>
-              <label className="space-y-1">
+              <label className="space-y-1 md:col-span-2">
                 <span className="text-xs text-zinc-500">Fecha</span>
                 <input
                   name="paymentDate"
@@ -320,7 +389,7 @@ function PaymentRow({
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2"
                 />
               </label>
-              <div className="md:col-span-5 flex items-center gap-2">
+              <div className="md:col-span-6 flex items-center gap-2">
                 <button
                   type="submit"
                   disabled={pending}

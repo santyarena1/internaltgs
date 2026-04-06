@@ -23,6 +23,7 @@ async function main() {
   await prisma.billingRecord.deleteMany();
   await prisma.monthlyHolding.deleteMany();
   await prisma.bankAccount.deleteMany();
+  await prisma.cardSummaryPersonShare.deleteMany();
   await prisma.cardMonthlySummary.deleteMany();
   await prisma.card.deleteMany();
   await prisma.recurrentPaymentRun.deleteMany();

@@ -334,6 +334,7 @@ model Employee {
   createdBy    User               @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
   payrolls     EmployeePayroll[]
   adjustments  EmployeeAdjustment[]
+  cardSummaryPersonShares CardSummaryPersonShare[]
 }
 
 model EmployeePayroll {
@@ -427,6 +428,7 @@ model RecurrentPaymentRun {
   provider                String
   productService          String?
   amountPreviousMonth     Decimal?      @db.Decimal(12, 2)
+  amountDue               Decimal?      @db.Decimal(12, 2)
   amountCurrent           Decimal       @db.Decimal(12, 2)
   paymentMethod           String?
   paymentDate             DateTime?
@@ -487,9 +489,27 @@ model CardMonthlySummary {
 
   card      Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
   createdBy User @relation("CardSummaryCreatedBy", fields: [createdById], references: [id])
+  personShares CardSummaryPersonShare[]
 
   @@unique([cardId, period])
   @@index([period])
+}
+
+model CardSummaryPersonShare {
+  id                   String   @id @default(cuid())
+  cardMonthlySummaryId String
+  employeeId           String
+  shareAmount          Decimal  @db.Decimal(12, 2)
+  amountPaid           Decimal  @default(0) @db.Decimal(12, 2)
+  observations         String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  summary  CardMonthlySummary @relation(fields: [cardMonthlySummaryId], references: [id], onDelete: Cascade)
+  employee Employee           @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([cardMonthlySummaryId, employeeId])
+  @@index([employeeId])
 }
 
 model BankAccount {

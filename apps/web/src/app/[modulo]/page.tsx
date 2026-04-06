@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { currentPeriod, formatARS } from "@/lib/format";
 import { buildWhatsAppUrl, OPERATIONAL_WHATSAPP_PRESETS } from "@/lib/whatsapp";
 import { OperationalWhatsAppActions } from "@/components/shipping-whatsapp-actions";
+import { CardTarjetasDetailModal, type TarjetaModalCard } from "@/components/card-tarjetas-detail-modal";
 import { createRecord, updateRecord } from "./actions";
 
 const MODULE_TITLES: Record<string, { title: string; description: string }> = {
@@ -27,7 +28,8 @@ const MODULE_TITLES: Record<string, { title: string; description: string }> = {
   },
   tarjetas: {
     title: "Resumen de tarjetas y extensiones",
-    description: "Registro de consumos ARS/USD, IVA manual y agrupación por banco/tarjeta/período.",
+    description:
+      "Por tarjeta y período: consumos, reparto por persona (empleados como en Sueldos), pagado y saldo. El detalle se abre en un modal.",
   },
   tenencias: {
     title: "Tenencias mensuales por banco",
@@ -91,10 +93,6 @@ const STATUS_OPTIONS: Record<string, StatusOption[]> = {
   "pagos-recurrentes": [
     { value: "ACTIVE", label: "Activo" },
     { value: "INACTIVE", label: "Inactivo" },
-  ],
-  tarjetas: [
-    { value: "ACTIVE", label: "Activa" },
-    { value: "INACTIVE", label: "Inactiva" },
   ],
   tenencias: [{ value: "CERRADO", label: "Cargado" }],
   facturacion: [{ value: "CARGADO", label: "Cargado" }],
@@ -259,7 +257,22 @@ export default async function GenericModulePage({
   const roles = await prisma.role.findMany();
   const employees = await prisma.employee.findMany({ where: { deletedAt: null } });
 
-  const rows = await getRows(modulo, q, statusFilter, branchIds);
+  const cardPeriod =
+    modulo === "tarjetas"
+      ? /^\d{4}-\d{2}$/.test(String(query.periodo ?? "").trim())
+        ? String(query.periodo).trim()
+        : format(new Date(), "yyyy-MM")
+      : "";
+
+  let rows: ModuleRow[];
+  let tarjetasModalCards: TarjetaModalCard[] = [];
+  if (modulo === "tarjetas") {
+    const t = await loadTarjetasModule(cardPeriod, q);
+    rows = t.moduleRows;
+    tarjetasModalCards = t.modalCards;
+  } else {
+    rows = await getRows(modulo, q, statusFilter, branchIds);
+  }
 
   const recurrentSerial =
     isRecurrentModule && !(branchIds !== undefined && branchIds.length === 0)
@@ -284,6 +297,8 @@ export default async function GenericModulePage({
           runs: p.runs.map((r) => ({
             id: r.id,
             period: r.period,
+            amountPreviousMonth: r.amountPreviousMonth?.toString() ?? null,
+            amountDue: r.amountDue?.toString() ?? null,
             amountCurrent: r.amountCurrent.toString(),
             status: r.status,
             paymentDate: r.paymentDate?.toISOString() ?? null,
@@ -435,18 +450,27 @@ export default async function GenericModulePage({
   const editId = query.editar;
   const detail = detailId ? rows.find((r) => r.id === detailId) : null;
   const edit = editId ? rows.find((r) => r.id === editId) : null;
-  const stats = rows.reduce(
-    (acc, row) => {
-      acc.total += 1;
-      const category = normalizeStatus(row.status);
-      if (category === "pending") acc.pending += 1;
-      if (category === "in_progress") acc.inProgress += 1;
-      if (category === "done") acc.done += 1;
-      if (category === "closed") acc.closed += 1;
-      return acc;
-    },
-    { total: 0, pending: 0, inProgress: 0, done: 0, closed: 0 },
-  );
+  const stats =
+    modulo === "tarjetas"
+      ? {
+          total: rows.length,
+          pending: rows.reduce((acc, row) => acc + (row.tarjetaFalta ?? 0), 0),
+          inProgress: rows.reduce((acc, row) => acc + (row.tarjetaPersonas ?? 0), 0),
+          done: rows.filter((row) => row.tarjetaTieneResumen).length,
+          closed: 0,
+        }
+      : rows.reduce(
+          (acc, row) => {
+            acc.total += 1;
+            const category = normalizeStatus(row.status);
+            if (category === "pending") acc.pending += 1;
+            if (category === "in_progress") acc.inProgress += 1;
+            if (category === "done") acc.done += 1;
+            if (category === "closed") acc.closed += 1;
+            return acc;
+          },
+          { total: 0, pending: 0, inProgress: 0, done: 0, closed: 0 },
+        );
 
   return (
     <main className="min-h-screen flex">
@@ -493,7 +517,7 @@ export default async function GenericModulePage({
             )}
           </header>
 
-          {modulo !== "pagos-recurrentes" && (
+          {modulo !== "pagos-recurrentes" && modulo !== "tarjetas" && (
             <div className="grid md:grid-cols-5 gap-3">
               <article className="card p-3">
                 <p className="text-xs text-zinc-400">Total</p>
@@ -518,17 +542,40 @@ export default async function GenericModulePage({
             </div>
           )}
 
+          {modulo === "tarjetas" && (
+            <div className="grid gap-3 md:grid-cols-4">
+              <article className="card p-3">
+                <p className="text-xs text-zinc-400">Tarjetas</p>
+                <p className="text-xl font-semibold">{stats.total}</p>
+              </article>
+              <article className="card p-3">
+                <p className="text-xs text-zinc-400">Con resumen en el período</p>
+                <p className="text-xl font-semibold text-emerald-300">{stats.done}</p>
+              </article>
+              <article className="card p-3">
+                <p className="text-xs text-zinc-400">Líneas por persona</p>
+                <p className="text-xl font-semibold text-blue-300">{stats.inProgress}</p>
+              </article>
+              <article className="card p-3">
+                <p className="text-xs text-zinc-400">Falta cobrar (personas)</p>
+                <p className="text-xl font-semibold text-amber-200">{formatARS(stats.pending)}</p>
+              </article>
+            </div>
+          )}
+
           <div className="card p-4">
             <form method="get" className="grid gap-3 md:grid-cols-4">
               <input name="q" placeholder="Buscar..." defaultValue={query.q ?? ""} className="rounded-lg bg-zinc-950 border border-zinc-700 p-2 text-sm" />
-              <select name="estado" defaultValue={query.estado ?? ""} className="rounded-lg bg-zinc-950 border border-zinc-700 p-2 text-sm">
-                <option value="">Todos los estados</option>
-                {statusOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              {modulo !== "tarjetas" && statusOptions.length > 0 ? (
+                <select name="estado" defaultValue={query.estado ?? ""} className="rounded-lg bg-zinc-950 border border-zinc-700 p-2 text-sm">
+                  <option value="">Todos los estados</option>
+                  {statusOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               {user.role.key === "admin" && (
                 <select name="local" defaultValue={selectedBranch} className="rounded-lg bg-zinc-950 border border-zinc-700 p-2 text-sm">
                   <option value="all">Todos los locales</option>
@@ -556,18 +603,31 @@ export default async function GenericModulePage({
                           ? "Enviado por"
                           : modulo === "pagos-recurrentes"
                             ? "Proveedor"
-                            : "ID"}
+                            : modulo === "tarjetas"
+                              ? "Tarjeta"
+                              : "ID"}
                       </th>
                       <th className="text-left p-2">
                         {modulo === "avisos"
                           ? "N° pedido / aviso"
                           : modulo === "pagos-recurrentes"
                             ? "Categoría"
-                            : "Título"}
+                            : modulo === "tarjetas"
+                              ? "Identificador"
+                              : "Título"}
                       </th>
                       {modulo === "avisos" && <th className="text-left p-2">Teléfono cliente</th>}
-                      <th className="text-left p-2">Estado</th>
-                      <th className="text-left p-2">{modulo === "avisos" ? "—" : "Monto"}</th>
+                      {modulo !== "tarjetas" && <th className="text-left p-2">Estado</th>}
+                      {modulo === "tarjetas" && (
+                        <>
+                          <th className="text-left p-2">Titular</th>
+                          <th className="text-left p-2">Personas</th>
+                          <th className="text-left p-2">Falta pagar</th>
+                        </>
+                      )}
+                      <th className="text-left p-2">
+                        {modulo === "avisos" ? "—" : modulo === "tarjetas" ? "Total ARS período" : "Monto"}
+                      </th>
                       {modulo === "avisos" && <th className="text-left p-2">WhatsApp</th>}
                       <th className="text-left p-2">Acciones</th>
                     </tr>
@@ -578,7 +638,7 @@ export default async function GenericModulePage({
                         <td className="p-2">
                           {modulo === "avisos"
                             ? (row.senderName ?? "Usuario no identificado")
-                            : modulo === "pagos-recurrentes"
+                            : modulo === "pagos-recurrentes" || modulo === "tarjetas"
                               ? row.title
                               : row.id.slice(0, 6)}
                         </td>
@@ -592,7 +652,18 @@ export default async function GenericModulePage({
                         {modulo === "avisos" && (
                           <td className="p-2 text-zinc-300">{row.clientPhone ?? "—"}</td>
                         )}
-                        <td className="p-2"><span className="badge border-zinc-700">{statusLabel(modulo, row.status)}</span></td>
+                        {modulo !== "tarjetas" && (
+                          <td className="p-2">
+                            <span className="badge border-zinc-700">{statusLabel(modulo, row.status)}</span>
+                          </td>
+                        )}
+                        {modulo === "tarjetas" && (
+                          <>
+                            <td className="p-2 text-zinc-300">{row.tarjetaTitular ?? "—"}</td>
+                            <td className="p-2 text-zinc-200">{row.tarjetaPersonas ?? 0}</td>
+                            <td className="p-2 text-amber-200">{formatARS(row.tarjetaFalta ?? 0)}</td>
+                          </>
+                        )}
                         <td className="p-2">{modulo === "avisos" ? "—" : formatARS(row.amount ?? 0)}</td>
                         {modulo === "avisos" && (
                           <td className="p-2">
@@ -617,6 +688,17 @@ export default async function GenericModulePage({
                           {modulo === "sueldos" ? (
                             <a href={row.profileHref ?? "#"} className="text-emerald-400 hover:text-emerald-300">
                               Ver ficha
+                            </a>
+                          ) : modulo === "tarjetas" ? (
+                            <a
+                              href={
+                                detailId === row.id
+                                  ? modulePath(modulo, query, { detalle: null })
+                                  : modulePath(modulo, query, { detalle: row.id })
+                              }
+                              className="text-red-400 hover:text-red-300"
+                            >
+                              {detailId === row.id ? "Cerrar modal" : "Detalle"}
                             </a>
                           ) : (
                             <>
@@ -827,7 +909,7 @@ export default async function GenericModulePage({
                       </select>
                     </>
                   )}
-                  {statusOptions.length > 0 ? (
+                  {modulo !== "tarjetas" && statusOptions.length > 0 ? (
                     <select name="status" defaultValue={statusOptions[0]?.value ?? ""} className="w-full rounded-lg bg-zinc-950 border border-zinc-700 p-2">
                       {statusOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -886,7 +968,27 @@ export default async function GenericModulePage({
             </article>
           )}
 
-          {detail && (
+          {modulo === "tarjetas" && (
+            <CardTarjetasDetailModal
+              detailId={detailId ?? null}
+              closeHref={modulePath(modulo, query, { detalle: null })}
+              period={cardPeriod}
+              cards={tarjetasModalCards}
+              employees={employees
+                .filter((e) =>
+                  user.role.key === "admin"
+                    ? selectedBranch === "all" || e.branchId === selectedBranch
+                    : userBranchIds.includes(e.branchId),
+                )
+                .map((e) => ({ id: e.id, firstName: e.firstName, lastName: e.lastName, branchId: e.branchId }))}
+              branches={branches
+                .filter((b) => user.role.key === "admin" || userBranchIds.includes(b.id))
+                .map((b) => ({ id: b.id, name: b.name }))}
+              canEdit={can(user as never, "cards.edit")}
+            />
+          )}
+
+          {detail && modulo !== "tarjetas" && (
             <article className="card p-4">
               <div className="flex items-center justify-between gap-2 mb-2">
                 <h2 className="font-semibold">Detalle</h2>
@@ -953,7 +1055,98 @@ type ModuleRow = {
   /** N° pedido para WhatsApp / listado */
   orderRef?: string | null;
   profileHref?: string;
+  tarjetaTitular?: string;
+  tarjetaPersonas?: number;
+  tarjetaFalta?: number;
+  tarjetaTieneResumen?: boolean;
 };
+
+async function loadTarjetasModule(
+  period: string,
+  q: string,
+): Promise<{ moduleRows: ModuleRow[]; modalCards: TarjetaModalCard[] }> {
+  const search = q.trim();
+  const cards = await prisma.card.findMany({
+    where: {
+      deletedAt: null,
+      ...(search
+        ? {
+            OR: [
+              { bank: { contains: search, mode: "insensitive" } },
+              { name: { contains: search, mode: "insensitive" } },
+              { identifier: { contains: search, mode: "insensitive" } },
+              { mainHolder: { contains: search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    },
+    include: {
+      monthlySummaries: {
+        where: { period },
+        include: {
+          personShares: { include: { employee: true } },
+        },
+      },
+    },
+    orderBy: [{ bank: "asc" }, { name: "asc" }],
+  });
+
+  const modalCards: TarjetaModalCard[] = cards.map((c) => {
+    const sum = c.monthlySummaries[0] ?? null;
+    return {
+      id: c.id,
+      bank: c.bank,
+      name: c.name,
+      type: c.type,
+      mainHolder: c.mainHolder,
+      identifier: c.identifier,
+      summary: sum
+        ? {
+            id: sum.id,
+            spendingArs: sum.spendingArs.toString(),
+            spendingUsd: sum.spendingUsd.toString(),
+            manualIva: sum.manualIva.toString(),
+            totalArs: sum.totalArs.toString(),
+            totalUsd: sum.totalUsd.toString(),
+            dueDate: sum.dueDate?.toISOString() ?? null,
+            paymentDate: sum.paymentDate?.toISOString() ?? null,
+            paymentMethod: sum.paymentMethod,
+            observations: sum.observations,
+            personShares: sum.personShares.map((sh) => ({
+              id: sh.id,
+              employeeId: sh.employeeId,
+              employeeName: `${sh.employee.firstName} ${sh.employee.lastName}`.trim(),
+              shareAmount: sh.shareAmount.toString(),
+              amountPaid: sh.amountPaid.toString(),
+            })),
+          }
+        : null,
+    };
+  });
+
+  const moduleRows: ModuleRow[] = cards.map((c) => {
+    const sum = c.monthlySummaries[0] ?? null;
+    const shares = sum?.personShares ?? [];
+    const tarjetaFalta = shares.reduce(
+      (acc, sh) => acc + Math.max(0, Number(sh.shareAmount) - Number(sh.amountPaid)),
+      0,
+    );
+    return {
+      id: c.id,
+      title: `${c.bank} — ${c.name}`,
+      description: c.identifier,
+      status: sum ? "RESUMEN" : "SIN_RESUMEN",
+      amount: sum ? Number(sum.totalArs) : 0,
+      detailFields: [],
+      tarjetaTitular: c.mainHolder,
+      tarjetaPersonas: shares.length,
+      tarjetaFalta,
+      tarjetaTieneResumen: Boolean(sum),
+    };
+  });
+
+  return { moduleRows, modalCards };
+}
 
 async function getRows(modulo: string, q: string, status: string, branchIds?: string[]): Promise<ModuleRow[]> {
   if (branchIds !== undefined && branchIds.length === 0) {
@@ -1072,10 +1265,8 @@ async function getRows(modulo: string, q: string, status: string, branchIds?: st
         ],
       }));
     }
-    case "tarjetas": {
-      const rows = await prisma.card.findMany({ where: { bank: { contains: q, mode: "insensitive" } }, orderBy: { createdAt: "desc" } });
-      return rows.map((r) => ({ id: r.id, title: `${r.bank} - ${r.name}`, description: r.identifier, status: r.isActive ? "ACTIVE" : "INACTIVE", amount: 0, detailFields: [{ label: "Titular principal", value: r.mainHolder }, { label: "Tipo", value: r.type }] }));
-    }
+    case "tarjetas":
+      throw new Error("Tarjetas: usar loadTarjetasModule");
     case "tenencias": {
       const rows = await prisma.monthlyHolding.findMany({ include: { account: true }, orderBy: { createdAt: "desc" } });
       return rows.map((r) => ({ id: r.id, title: `${r.account.entity} ${r.period}`, description: r.account.displayName, status: "CERRADO", amount: Number(r.closingBalance), detailFields: [{ label: "Moneda", value: r.account.currency }, { label: "Tipo de cuenta", value: r.account.accountType }, { label: "Fecha de carga", value: r.loadedAt.toLocaleString("es-AR") }] }));

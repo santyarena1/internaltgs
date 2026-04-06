@@ -57,9 +57,16 @@ export async function upsertRecurrentPaymentRun(
     return { ok: false, error: "Ingresá un monto válido." };
   }
 
-  const status = String(formData.get("status") ?? "PENDING").trim() as PaymentStatus;
+  const amountDueRaw = String(formData.get("amountDue") ?? "").trim();
+  const amountDueParsed = amountDueRaw ? parseAmountField(formData.get("amountDue")) : null;
+  const amountDue =
+    amountDueParsed !== null && Number.isFinite(amountDueParsed) && amountDueParsed > 0
+      ? amountDueParsed
+      : null;
+
+  const statusRequested = String(formData.get("status") ?? "PENDING").trim() as PaymentStatus;
   const allowed: PaymentStatus[] = ["PENDING", "PAID", "OVERDUE"];
-  if (!allowed.includes(status)) {
+  if (!allowed.includes(statusRequested)) {
     return { ok: false, error: "Estado inválido." };
   }
 
@@ -74,6 +81,19 @@ export async function upsertRecurrentPaymentRun(
   });
   const amountPreviousMonth = lastRunBefore ? lastRunBefore.amountCurrent : null;
 
+  const existing = await prisma.recurrentPaymentRun.findUnique({
+    where: { recurrentPaymentId_period: { recurrentPaymentId, period } },
+  });
+  const effectiveDue =
+    amountDue ??
+    (existing?.amountDue != null ? Number(existing.amountDue) : null) ??
+    (amountPreviousMonth != null ? Number(amountPreviousMonth) : null);
+
+  let status: PaymentStatus = statusRequested;
+  if (effectiveDue !== null && effectiveDue > 0) {
+    status = amountCurrent >= effectiveDue ? "PAID" : "PENDING";
+  }
+
   try {
     await prisma.recurrentPaymentRun.upsert({
       where: {
@@ -85,6 +105,7 @@ export async function upsertRecurrentPaymentRun(
         provider: parent.providerName,
         productService: parent.productService,
         amountPreviousMonth,
+        amountDue,
         amountCurrent,
         paymentMethod,
         paymentDate,
@@ -93,6 +114,7 @@ export async function upsertRecurrentPaymentRun(
         createdById: userId,
       },
       update: {
+        ...(amountDue !== null ? { amountDue } : {}),
         amountCurrent,
         paymentMethod,
         paymentDate,
